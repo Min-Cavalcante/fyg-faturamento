@@ -536,13 +536,10 @@
         const downloadBtn = document.getElementById('downloadBtn');
         const newUploadBtn = document.getElementById('newUploadBtn');
 
-        // ⚠️ SUBSTITUA PELA URL DO SEU WEBHOOK N8N
+        // ⚠️ SUBSTITUA PELA URL REAL DO SEU WEBHOOK N8N
         const N8N_WEBHOOK_URL = 'https://n8n.gaussenergia.com.br/webhook-test/fyg-faturamento';
 
-        // Tamanho máximo: 10MB
         const MAX_FILE_SIZE = 10 * 1024 * 1024;
-
-        let currentStep = 0;
 
         uploadArea.addEventListener('click', () => fileInput.click());
 
@@ -621,19 +618,6 @@
             });
         }
 
-        function simulateProgress() {
-            currentStep = 0;
-            const interval = setInterval(() => {
-                if (currentStep < 4) {
-                    currentStep++;
-                    updateProgress(currentStep);
-                } else {
-                    clearInterval(interval);
-                }
-            }, 1500);
-            return interval;
-        }
-
         uploadForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             
@@ -642,13 +626,15 @@
 
             const formData = new FormData();
             formData.append('file', file);
+            formData.append('filename', file.name);
 
             submitBtn.disabled = true;
             loading.classList.add('show');
             hideMessage();
             downloadSection.classList.remove('show');
 
-            const progressInterval = simulateProgress();
+            // Progresso visual
+            updateProgress(1);
 
             try {
                 const response = await fetch(N8N_WEBHOOK_URL, {
@@ -656,42 +642,62 @@
                     body: formData
                 });
 
-                clearInterval(progressInterval);
-
                 if (!response.ok) {
-                    throw new Error('Erro no processamento');
+                    throw new Error(`Erro HTTP: ${response.status}`);
                 }
 
-                const result = await response.json();
-                
-                // O n8n pode retornar de 3 formas:
-                // 1. URL do arquivo: { url: "https://..." }
-                // 2. Base64: { pdf: "data:application/pdf;base64,..." }
-                // 3. Blob direto
+                const contentType = response.headers.get('content-type');
+                let result;
 
-                if (result.url) {
-                    // Caso 1: URL do arquivo
-                    downloadBtn.href = result.url;
-                    downloadBtn.download = result.filename || 'faturamento.pdf';
-                } else if (result.pdf) {
-                    // Caso 2: Base64
-                    downloadBtn.href = result.pdf;
-                    downloadBtn.download = result.filename || 'faturamento.pdf';
-                } else if (result.data) {
-                    // Caso 3: Dados base64 sem prefixo
-                    downloadBtn.href = `data:application/pdf;base64,${result.data}`;
-                    downloadBtn.download = result.filename || 'faturamento.pdf';
+                // Verifica se a resposta é JSON ou PDF direto
+                if (contentType && contentType.includes('application/json')) {
+                    result = await response.json();
+                    
+                    // Validação da resposta
+                    if (!result.success) {
+                        throw new Error(result.message || 'Erro no processamento');
+                    }
+
+                    // Atualiza progresso
+                    updateProgress(4);
+
+                    // Trata diferentes formatos de resposta
+                    if (result.pdfUrl) {
+                        // URL direta do arquivo
+                        downloadBtn.href = result.pdfUrl;
+                        downloadBtn.download = result.filename || 'faturamento-fyg.pdf';
+                    } else if (result.pdfBase64) {
+                        // Base64
+                        const base64 = result.pdfBase64.includes('base64,') 
+                            ? result.pdfBase64 
+                            : `data:application/pdf;base64,${result.pdfBase64}`;
+                        downloadBtn.href = base64;
+                        downloadBtn.download = result.filename || 'faturamento-fyg.pdf';
+                    } else {
+                        throw new Error('Formato de resposta inválido');
+                    }
+
+                } else if (contentType && contentType.includes('application/pdf')) {
+                    // Resposta é PDF direto
+                    const blob = await response.blob();
+                    const url = window.URL.createObjectURL(blob);
+                    downloadBtn.href = url;
+                    downloadBtn.download = 'faturamento-fyg.pdf';
+                    updateProgress(4);
+                } else {
+                    throw new Error('Tipo de resposta não suportado');
                 }
 
+                // Sucesso - mostra botão de download
                 loading.classList.remove('show');
                 downloadSection.classList.add('show');
                 
             } catch (error) {
-                clearInterval(progressInterval);
-                console.error('Erro:', error);
-                showMessage('✗ Erro ao processar a fatura. Por favor, tente novamente.', 'error');
-                submitBtn.disabled = false;
+                console.error('Erro detalhado:', error);
                 loading.classList.remove('show');
+                showMessage(`✗ Erro: ${error.message}`, 'error');
+                submitBtn.disabled = false;
+                updateProgress(0);
             }
         });
 
@@ -700,7 +706,6 @@
             fileInfo.classList.remove('show');
             submitBtn.disabled = true;
             hideMessage();
-            currentStep = 0;
             updateProgress(0);
         }
 
